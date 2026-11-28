@@ -23,7 +23,7 @@ const pad=n=>String(n).padStart(2,'0');
 const iso=d=>d.getFullYear()+'-'+pad(d.getMonth()+1)+'-'+pad(d.getDate());
 const fd=s=>{const d=new Date(s+'T00:00');return d.getDate()+'. '+(d.getMonth()+1)+'.'};
 /* DOPLŇTE: Supabase → Project Settings → API (Project URL a anon/publishable klíč; klíč je veřejný, tajné je jen zabezpečení v databázi) */
-const SB_URL=https://npoqwcobuagcutqewfyd.supabase.co/rest/v1/,SB_KEY=sb_publishable_dh79HM35TkVBU4nA0RFNhA_75tDbi_0;
+const SB_URL='https://npoqwcobuagcutqewfyd.supabase.co',SB_KEY='sb_publishable_dh79HM35TkVBU4nA0RFNhA_75tDbi_0';
 const api=async(p,b)=>{const a=b||{},fn={schedule:'app_schedule',action:'app_action',admin:'app_admin'}[p];
   const args=p==='schedule'?{p_surname:a.surname||null,p_pin:a.pin||null}:p==='action'?{p_op:a.op,p_surname:a.surname,p_pin:a.pin,p_lesson:a.lessonId}:{p_pin:a.pin};
   const r=await fetch(SB_URL+'/rest/v1/rpc/'+fn,{method:'POST',headers:{'Content-Type':'application/json',apikey:SB_KEY},body:JSON.stringify(args)});
