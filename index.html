@@ -1,0 +1,154 @@
+<!DOCTYPE html>
+<html lang="cs">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Axsis – Registrátor na plavání</title>
+<script src="https://cdn.tailwindcss.com/3.4.17"></script>
+<style>
+:root{box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px);color-scheme:light}
+body{background:#eefaff;color:#0c2a3a;font-family:system-ui,-apple-system,"Segoe UI",sans-serif}
+.wave{background:linear-gradient(135deg,#0369a1,#0891b2 60%,#2dd4bf)}
+button:disabled{cursor:not-allowed}
+</style>
+</head>
+<body>
+<div id="app"></div>
+<script>
+/* ===== DATOVÁ VRSTVA (připravená na Supabase) ===== */
+const KEY='axsis-plavani-v2',MAXSUB=2,HORIZON=21;
+/* Lekce: dow 2=úterý, 4=čtvrtek; cap=kapacita lekce */
+const SL={u1:{dow:2,t:'14:00'},u2:{dow:2,t:'14:30'},u3:{dow:2,t:'15:15'},u4:{dow:2,t:'16:00'},c1:{dow:4,t:'9:00'},c2:{dow:4,t:'9:30'},c3:{dow:4,t:'10:00',cap:7}};
+Object.values(SL).forEach(x=>x.cap=x.cap||6);
+/* Děti: příjmení:kódy lekcí (dítě na víc lekcích má víc kódů) */
+const RAW='Ulbrych:u1;Špidlen:u1;Rašín:u1,c2;Bosáková:u1;Pala:u2,c1;Šťastná:u2;Rellich:u2,c2;Veselá:u2;Mourek:u2;Kučera:u2;Kučerová:u3;Kučera:u3;Chvosta:u3;Klíčová:u3;Urbanová:u3;Mílová:u3;Šípková:u4;Kopková:u4;Žilvarová:u4;Vrbatová:u4;Chvostová:u4;Kučerová:u4;Dušková:c1;Hlubuček:c1;Damián:c1;Čejková:c1;Křepelka:c1;Kousal:c2;Janus:c2;Fraňková:c2;Daničková:c2;Mrklas:c3;Ponikelská:c3;Bořilová:c3;Růžičková:c3;Adámek:c3;Túrková:c3;Šídová:c3';
+const cp=l=>SL[l.slot].cap;
+const lt=l=>DN[l.dow]+' '+fd(l.date)+' '+SL[l.slot].t;
+function ensureLessons(s){
+  const t=new Date();t.setHours(0,0,0,0);
+  for(let k=0;k<=HORIZON;k++){const d=new Date(t);d.setDate(t.getDate()+k);
+    Object.entries(SL).forEach(([sl,x])=>{const id=iso(d)+'_'+sl;if(x.dow!==d.getDay()||s.lessons.some(l=>l.id===id))return;
+      const att={};s.children.filter(c=>c.slots.includes(sl)).forEach(c=>att[c.id]='home');
+      s.lessons.push({id,date:iso(d),slot:sl,dow:x.dow,att,sent:false})})}
+  s.lessons.sort((a,b)=>(a.date+SL[a.slot].t.padStart(5,'0')).localeCompare(b.date+SL[b.slot].t.padStart(5,'0')));
+}
+const DN=['Neděle','Pondělí','Úterý','Středa','Čtvrtek','Pátek','Sobota'];
+const pad=n=>String(n).padStart(2,'0');
+const iso=d=>d.getFullYear()+'-'+pad(d.getMonth()+1)+'-'+pad(d.getDate());
+const loc=d=>iso(d)+'T'+pad(d.getHours())+':'+pad(d.getMinutes());
+const fd=s=>{const d=new Date(s+'T00:00');return d.getDate()+'. '+(d.getMonth()+1)+'.'};
+function seed(){
+  const children=RAW.split(';').map((s,i)=>{const[n,sl]=s.split(':');return{id:'c'+i,name:n,slots:sl.split(','),pin:String((i*617+3331)%9000+1000),used:0,credits:0}});
+  const s0={children,lessons:[],log:[],emails:[],sim:null};ensureLessons(s0);
+  return s0;
+}
+const db={
+  load(){try{const s=localStorage.getItem(KEY);if(s)return JSON.parse(s)}catch(e){}return seed()},
+  save(){try{localStorage.setItem(KEY,JSON.stringify(S))}catch(e){}},
+  reset(){try{localStorage.removeItem(KEY)}catch(e){}S=seed();me=null;checkSummaries();render()}
+};
+let S=db.load(),me=null,view='parent',err='',adminOK=false,aerr='';S.sim=null;const ADMIN_PIN='1853';
+const now=()=>S.sim?new Date(S.sim):new Date();
+const ch=id=>S.children.find(c=>c.id===id);
+const deadline=l=>{const d=new Date(l.date+'T19:00');d.setDate(d.getDate()-1);return d};
+const locked=l=>now()>deadline(l);
+const occ=l=>Object.values(l.att).filter(v=>v==='home'||v==='sub').length;
+const stamp=d=>new Date(d).toLocaleString('cs-CZ',{day:'numeric',month:'numeric',hour:'2-digit',minute:'2-digit'});
+
+/* ===== E-MAILY (simulace; v ostré verzi zde volat Resend) ===== */
+function sendInstructorChangeEmail(c){
+  // await resend.emails.send({from:'plavani@axsis.cz',to:'instruktor@axsis.cz',subject,html})
+  S.emails.push({kind:'change',t:now().toISOString(),subject:(c.type==='cancel'?'Odhlášení: ':'Náhrada: ')+c.child+' – '+c.when,
+    body:c.type==='cancel'?`${c.child} se odhlásil/a z lekce ${c.when}.\nUvolněné místo: obsazenost nyní ${c.occ}.`:`${c.child} si rezervoval/a náhradu na ${c.when}.\nObsazenost nyní ${c.occ}. Využité náhrady: ${c.used} z ${MAXSUB}.`});
+}
+function sendFinalDailySummaryEmail(date){S.lessons.filter(x=>x.date===date).forEach(sendLessonSummary)}
+function sendLessonSummary(l){
+  const date=l.date;
+  const by=s=>Object.entries(l.att).filter(([,v])=>v===s).map(([id])=>ch(id).name);
+  const home=by('home'),sub=by('sub'),ex=by('excused');
+  S.emails.push({kind:'final',t:now().toISOString(),subject:`Finální soupiska: ${lt(l)} (${home.length+sub.length} plavců)`,
+    body:`Kmenoví plavci (${home.length}):\n${home.join(', ')||'–'}\n\nNa náhradě (${sub.length}):\n${sub.join(', ')||'–'}\n\nOmluveni (${ex.length}):\n${ex.join(', ')||'–'}\n\nCelkem plavců: ${home.length+sub.length}`});
+  l.sent=true;
+}
+function checkSummaries(){
+  ensureLessons(S);const n=now();
+  S.lessons.forEach(l=>{if(l.sent)return;const t=deadline(l);t.setMinutes(30);const end=new Date(l.date+'T00:00');end.setDate(end.getDate()+1);
+    if(n>=t&&n<end)sendFinalDailySummaryEmail(l.date)});
+  db.save();
+}
+
+/* ===== AKCE ===== */
+function unlock(){const c=ch(document.getElementById('selc').value),p=document.getElementById('pin').value;
+  if(c&&c.pin===p){me=c.id;err=''}else err='Nesprávný PIN. Zkuste to znovu.';render()}
+function cancelLesson(id){const l=S.lessons.find(x=>x.id===id),c=ch(me);if(!l||locked(l)||l.att[me]!=='home')return;
+  l.att[me]='excused';if(c.credits<MAXSUB)c.credits++;
+  const ch_={type:'cancel',child:c.name,date:l.date,dow:l.dow,when:lt(l),occ:occ(l)+'/'+cp(l),used:c.used};
+  S.log.push({t:now().toISOString(),...ch_});sendInstructorChangeEmail(ch_);db.save();render()}
+function bookSub(id){const l=S.lessons.find(x=>x.id===id),c=ch(me);
+  if(!l||locked(l)||l.att[me]||occ(l)>=cp(l)||c.used>=MAXSUB||c.credits-c.used<=0)return;
+  l.att[me]='sub';c.used++;
+  const ch_={type:'sub',child:c.name,date:l.date,dow:l.dow,when:lt(l),occ:occ(l)+'/'+cp(l),used:c.used};
+  S.log.push({t:now().toISOString(),...ch_});sendInstructorChangeEmail(ch_);db.save();render()}
+function setSim(v){S.sim=v?new Date(v).toISOString():null;checkSummaries();render()}
+function nextLesson(){return S.lessons.find(l=>!l.sent)||S.lessons[S.lessons.length-1]}
+function quick(m){const d=deadline(nextLesson());d.setMinutes(d.getMinutes()+m);setSim(loc(d))}
+function runFinal(){const l=nextLesson(),d=deadline(l);d.setMinutes(30);S.sim=d.toISOString();sendFinalDailySummaryEmail(l.date);db.save();view='admin';render()}
+function setView(v){view=v;if(v==='parent'){adminOK=false;aerr=''}render()}
+function adminLogin(){if(document.getElementById('apin').value===ADMIN_PIN){adminOK=true;aerr=''}else aerr='Nesprávný PIN instruktora.';render()}
+
+/* ===== UI ===== */
+const badge=(t,c)=>`<span class="inline-block text-xs font-medium rounded-full px-2 py-0.5 ${c}">${t}</span>`;
+const B={home:badge('Kmenový plavec','bg-sky-100 text-sky-800'),sub:badge('Náhrada','bg-amber-100 text-amber-800'),ex:badge('Omluveno','bg-slate-200 text-slate-600'),lock:badge('🔒 Uzamčeno','bg-rose-100 text-rose-700')};
+
+function actionFor(l){
+  if(!me)return'';const c=ch(me),st=l.att[me],free=cp(l)-occ(l);
+  const dis=t=>`<button disabled class="w-full mt-3 rounded-lg bg-slate-100 text-slate-400 text-sm py-2 px-3">${t}</button>`;
+  if(locked(l))return dis('🔒 Uzavřeno po 19:00');
+  if(st==='home')return`<button onclick="cancelLesson('${l.id}')" class="w-full mt-3 rounded-lg border-2 border-rose-400 text-rose-600 font-medium text-sm py-2 hover:bg-rose-50">Odhlásit ${c.name.split(' ')[0]}</button>`;
+  if(st==='sub')return`<p class="mt-3 text-sm text-amber-700">Náhrada je rezervována.</p>`;
+  if(st==='excused')return`<p class="mt-3 text-sm text-slate-500">Z této lekce jste omluveni.</p>`;
+  if(c.used>=MAXSUB)return dis('Limit 2 náhrad pro tento kurz byl vyčerpán');
+  if(free<=0)return dis('Lekce je plná');
+  if(c.credits-c.used<=0)return dis('Nejdřív se odhlaste z vlastní lekce');
+  return`<button onclick="bookSub('${l.id}')" class="w-full mt-3 rounded-lg bg-teal-600 text-white font-medium text-sm py-2 hover:bg-teal-700">Rezervovat náhradu</button>`;
+}
+function lessonCard(l){
+  const lk=locked(l),free=cp(l)-occ(l),pct=occ(l)/cp(l)*100;
+  const ppl=Object.entries(l.att).map(([id,s])=>`<li class="flex justify-between items-center gap-2 text-sm ${s==='excused'?'text-slate-400 line-through':''} ${id===me?'font-semibold':''}"><span>${ch(id).name}</span>${s==='home'?B.home:s==='sub'?B.sub:B.ex}</li>`).join('');
+  return`<article class="rounded-2xl bg-white shadow-sm border ${lk?'border-slate-200 opacity-90':'border-cyan-200'} p-4">
+  <div class="flex justify-between items-start"><div><h3 class="font-bold text-lg">${SL[l.slot].t}</h3><p class="text-xs text-slate-500">Uzávěrka: ${DN[deadline(l).getDay()].toLowerCase()} 19:00</p></div>${lk?B.lock:badge('Otevřeno','bg-emerald-100 text-emerald-700')}</div>
+  <div class="mt-3"><div class="flex justify-between text-sm mb-1"><span>Volná místa: <b>${free} z ${cp(l)}</b></span><span class="text-slate-500">${occ(l)}/${cp(l)}</span></div><div class="h-2 rounded-full bg-sky-100"><div class="h-2 rounded-full ${free===0?'bg-rose-400':'bg-cyan-500'}" style="width:${pct}%"></div></div></div>
+  <ul class="mt-3 space-y-1.5">${ppl}</ul>${actionFor(l)}</article>`;
+}
+function parentView(){
+  const today=iso(now()),lim=new Date(now());lim.setDate(lim.getDate()+HORIZON);const ls=S.lessons.filter(l=>l.date>=today&&l.date<=iso(lim));const c=me&&ch(me);
+  const opts=S.children.map(x=>`<option value="${x.id}">${x.name} (${x.slots.map(s=>DN[SL[s].dow].slice(0,2)+' '+SL[s].t).join(', ')})</option>`).join('');
+  const panel=c?`<div class="flex flex-wrap justify-between items-center gap-3"><div><p class="font-bold">Přihlášeno: ${c.name}</p><p class="text-sm">Vyčerpané náhrady: <b>${c.used} z ${MAXSUB}</b> · Dostupné nároky: <b>${Math.max(0,c.credits-c.used)}</b></p>
+  ${c.used>=MAXSUB?'<p class="text-sm text-rose-600 font-medium mt-1">Limit 2 náhrad pro tento kurz byl vyčerpán – další náhrady jsou uzamčeny.</p>':''}</div><button onclick="me=null;render()" class="text-sm underline">Zamknout</button></div>`
+  :`<p class="font-bold mb-2">Odemkněte správu svého dítěte</p><div class="flex flex-col sm:flex-row gap-2"><select id="selc" class="rounded-lg border border-cyan-300 p-2 flex-1">${opts}</select><input id="pin" inputmode="numeric" maxlength="4" placeholder="PIN" class="rounded-lg border border-cyan-300 p-2 sm:w-28"><button onclick="unlock()" class="rounded-lg bg-cyan-700 text-white px-4 py-2 font-medium">Odemknout</button></div>${err?`<p class="text-sm text-rose-600 mt-2">${err}</p>`:''}
+  `;
+  const weeks={};ls.forEach(l=>{(weeks[l.date]=weeks[l.date]||[]).push(l)});
+  return`<section class="rounded-2xl bg-white border-2 border-cyan-300 p-4 mb-5">${panel}</section>`+Object.entries(weeks).map(([w,a])=>`<h2 class="font-bold text-cyan-900 mt-5 mb-2">${DN[new Date(w+'T00:00').getDay()]} ${fd(w)}</h2><div class="grid gap-3 md:grid-cols-3">${a.map(lessonCard).join('')}</div>`).join('')||'<p>Žádné nadcházející lekce.</p>';
+}
+function adminView(){
+  if(!adminOK)return`<section class="max-w-sm mx-auto rounded-2xl bg-white border-2 border-cyan-300 p-5"><h2 class="font-bold mb-2">Sekce instruktora je zamčená</h2><div class="flex gap-2"><input id="apin" type="password" inputmode="numeric" placeholder="PIN instruktora" class="rounded-lg border border-cyan-300 p-2 flex-1"><button onclick="adminLogin()" class="rounded-lg bg-cyan-700 text-white px-4 py-2 font-medium">Odemknout</button></div>${aerr?`<p class="text-sm text-rose-600 mt-2">${aerr}</p>`:''}</section>`;
+  const log=[...S.log].reverse().map(e=>`<li class="py-2 border-b border-sky-100 text-sm"><span class="text-slate-500">${stamp(e.t)}</span> – <b>${e.child}</b> ${e.type==='cancel'?'se odhlásil/a z lekce':'si vzal/a náhradu na'} ${e.when} ${e.type==='cancel'?badge('Omluveno','bg-slate-200 text-slate-600'):badge('Náhrada','bg-amber-100 text-amber-800')}</li>`).join('')||'<li class="text-sm text-slate-500 py-2">Zatím žádné změny.</li>';
+  const ros=S.lessons.map(l=>{const by=s=>Object.entries(l.att).filter(([,v])=>v===s).map(([id])=>ch(id).name);const h=by('home'),s=by('sub'),e=by('excused');
+    return`<details class="border-b border-sky-100 py-2"><summary class="cursor-pointer font-medium">${lt(l)} – ${h.length+s.length} plavců ${locked(l)?B.lock:''}</summary><div class="text-sm mt-2 space-y-1"><p>${B.home} ${h.join(', ')||'–'}</p><p>${B.sub} ${s.join(', ')||'–'}</p><p>${B.ex} ${e.join(', ')||'–'}</p></div></details>`}).join('');
+  const tab=S.children.map(c=>`<tr class="border-b border-sky-100"><td class="py-1">${c.name}</td><td>${c.slots.map(s=>DN[SL[s].dow].slice(0,2)+' '+SL[s].t).join(', ')}</td><td>${c.used} / ${MAXSUB}</td><td>${Math.max(0,MAXSUB-c.used)}</td><td>${c.pin}</td></tr>`).join('');
+  const em=[...S.emails].reverse().map(m=>`<article class="rounded-xl border ${m.kind==='final'?'border-teal-400 bg-teal-50':'border-sky-200 bg-white'} p-3 mb-2"><p class="text-xs text-slate-500">Komu: instruktor@axsis.cz · ${stamp(m.t)} · ${m.kind==='final'?'Finální souhrn 19:30':'Okamžitá notifikace'}</p><p class="font-bold text-sm">${m.subject}</p><pre class="whitespace-pre-wrap text-sm font-sans mt-1">${m.body}</pre></article>`).join('')||'<p class="text-sm text-slate-500">Zatím nebyl odeslán žádný e-mail.</p>';
+  const box=(t,b)=>`<section class="rounded-2xl bg-white border border-cyan-200 p-4"><h2 class="font-bold text-cyan-900 mb-2">${t}</h2>${b}</section>`;
+  return`<div class="grid gap-4 lg:grid-cols-2"><div class="space-y-4">${box('Log změn',`<ul>${log}</ul>`)}${box('Zbývající náhrady',`<table class="w-full text-sm"><tr class="text-left text-slate-500"><th>Dítě</th><th>Lekce</th><th>Využito</th><th>Zbývá</th><th>PIN</th></tr>${tab}</table>`)}</div><div class="space-y-4">${box('Soupisky lekcí',ros)}${box('Odeslané e-maily instruktorovi',em)}</div></div>`;
+}
+function render(){
+  const n=now(),tb=(v,t)=>`<button onclick="setView('${v}')" class="px-4 py-1.5 rounded-full text-sm font-medium ${view===v?'bg-white text-cyan-800':'text-white/90 hover:bg-white/15'}">${t}</button>`;
+  document.getElementById('app').innerHTML=`
+  <header class="wave text-white px-4 py-5"><div class="max-w-5xl mx-auto flex flex-wrap items-center justify-between gap-3">
+    <div><h1 class="text-2xl font-extrabold">Axsis – Registrátor na plavání</h1><p class="text-sm text-white/85">Úterý a čtvrtek · změny a náhrady nejvýše 3 týdny předem</p></div>
+    <nav class="flex gap-1 rounded-full bg-black/20 p-1">${tb('parent','Rodič')}${tb('admin','Instruktor')}</nav></div></header>
+  <main class="max-w-5xl mx-auto p-4">${view==='parent'?parentView():adminView()}</main>`;
+}
+checkSummaries();render();setInterval(()=>{checkSummaries();const a=document.activeElement;if(!a||(a.tagName!=='INPUT'&&a.tagName!=='SELECT'))render()},15000);
+</script>
+</body>
+</html>
