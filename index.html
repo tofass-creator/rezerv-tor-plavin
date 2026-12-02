@@ -17,15 +17,15 @@ button:disabled{cursor:not-allowed}
 <script>
 /* ===== KLIENT: data a pravidla jsou na serveru (/api), tady je jen zobrazení ===== */
 const MAXSUB=2,HORIZON=21;
-let SL={},S={lessons:[],me:null},A=null,me=null,meName='',mePin='',view='parent',err='',adminOK=false,aerr='',adminPin='';
+let ed=null,sed=null,loadErr='',SL={},S={lessons:[],me:null},A=null,me=null,meName='',mePin='',view='parent',err='',adminOK=false,aerr='',adminPin='';
 const DN=['Neděle','Pondělí','Úterý','Středa','Čtvrtek','Pátek','Sobota'];
 const pad=n=>String(n).padStart(2,'0');
 const iso=d=>d.getFullYear()+'-'+pad(d.getMonth()+1)+'-'+pad(d.getDate());
 const fd=s=>{const d=new Date(s+'T00:00');return d.getDate()+'. '+(d.getMonth()+1)+'.'};
 /* DOPLŇTE: Supabase → Project Settings → API (Project URL a anon/publishable klíč; klíč je veřejný, tajné je jen zabezpečení v databázi) */
 const SB_URL='https://npoqwcobuagcutqewfyd.supabase.co',SB_KEY='sb_publishable_dh79HM35TkVBU4nA0RFNhA_75tDbi_0';
-const api=async(p,b)=>{const a=b||{},fn={schedule:'app_schedule',action:'app_action',admin:'app_admin'}[p];
-  const args=p==='schedule'?{p_surname:a.surname||null,p_pin:a.pin||null}:p==='action'?{p_op:a.op,p_surname:a.surname,p_pin:a.pin,p_lesson:a.lessonId}:{p_pin:a.pin};
+const api=async(p,b)=>{const a=b||{},fn={schedule:'app_schedule',action:'app_action',admin:'app_admin',childSave:'app_child_save',childDelete:'app_child_delete',slotSave:'app_slot_save',slotDelete:'app_slot_delete'}[p];
+  const args=p==='schedule'?{p_surname:a.surname||null,p_pin:a.pin||null}:p==='action'?{p_op:a.op,p_surname:a.surname,p_pin:a.pin,p_lesson:a.lessonId}:p==='admin'?{p_pin:a.pin}:a;
   const r=await fetch(SB_URL+'/rest/v1/rpc/'+fn,{method:'POST',headers:{'Content-Type':'application/json',apikey:SB_KEY},body:JSON.stringify(args)});
   const j=await r.json().catch(()=>({}));if(!r.ok)throw new Error(j.message||'Chyba serveru');if(j&&j.error)throw new Error(j.error);return j};
 const now=()=>new Date();
@@ -36,13 +36,13 @@ const occ=l=>Object.values(l.att).filter(v=>v==='home'||v==='sub').length;
 const cp=l=>SL[l.slot].cap;
 const lt=l=>DN[l.dow]+' '+fd(l.date)+' '+SL[l.slot].t;
 const stamp=d=>new Date(d).toLocaleString('cs-CZ',{day:'numeric',month:'numeric',hour:'2-digit',minute:'2-digit'});
-async function refresh(){try{const d=await api('schedule',me?{surname:meName,pin:mePin}:{});SL=d.SL;S.lessons=d.lessons;S.me=d.me;if(adminOK)A=await api('admin',{pin:adminPin})}catch(e){console.error(e)}render()}
+async function refresh(){try{const d=await api('schedule',me?{surname:meName,pin:mePin}:{});SL=d.SL;S.lessons=d.lessons;S.me=d.me;loadErr='';if(adminOK)A=await api('admin',{pin:adminPin})}catch(e){console.error(e);loadErr='Nepodařilo se načíst data: '+e.message}render()}
 async function unlock(){const s=document.getElementById('sur').value,p=document.getElementById('pin').value;try{const d=await api('schedule',{surname:s,pin:p});if(!d.me)throw new Error('Nesprávné příjmení nebo PIN.');me=d.me.id;meName=s;mePin=p;err=''}catch(e){err=e.message}await refresh()}
 function lockMe(){me=null;meName='';mePin='';err='';refresh()}
 async function act(op,lessonId){try{await api('action',{op,surname:meName,pin:mePin,lessonId})}catch(e){alert(e.message)}await refresh()}
 const cancelLesson=id=>act('cancel',id),bookSub=id=>act('book',id);
 async function adminLogin(){adminPin=document.getElementById('apin').value;try{A=await api('admin',{pin:adminPin});adminOK=true;aerr=''}catch(e){aerr='Nesprávný PIN instruktora.'}render()}
-function setView(v){view=v;if(v==='parent'){adminOK=false;A=null;aerr=''}render()}
+function setView(v){view=v;if(v==='parent'){adminOK=false;A=null;aerr='';ed=null;sed=null}render()}
 
 /* ===== UI ===== */
 const badge=(t,c)=>`<span class="inline-block text-xs font-medium rounded-full px-2 py-0.5 ${c}">${t}</span>`;
@@ -74,18 +74,45 @@ function parentView(){
   ${m.used>=MAXSUB?'<p class="text-sm text-rose-600 font-medium mt-1">Limit 2 náhrad pro tento kurz byl vyčerpán – další náhrady jsou uzamčeny.</p>':''}</div><button onclick="lockMe()" class="text-sm underline">Odhlásit se</button></div>`
   :`<p class="font-bold">Správa lekcí vašeho dítěte</p><p class="text-sm text-slate-600 mb-2">Zadejte příjmení dítěte a PIN od instruktora. Bez přihlášení vidíte jen počty volných míst.</p><div class="flex flex-col sm:flex-row gap-2"><input id="sur" autocomplete="off" placeholder="Příjmení dítěte" class="rounded-lg border border-cyan-300 p-2 flex-1"><input id="pin" type="password" inputmode="numeric" maxlength="4" placeholder="PIN" class="rounded-lg border border-cyan-300 p-2 sm:w-28"><button onclick="unlock()" class="rounded-lg bg-cyan-700 text-white px-4 py-2 font-medium">Odemknout</button></div>${err?`<p class="text-sm text-rose-600 mt-2">${err}</p>`:''}`;
   const weeks={};ls.forEach(l=>{(weeks[l.date]=weeks[l.date]||[]).push(l)});
-  return`<section class="rounded-2xl bg-white border-2 border-cyan-300 p-4 mb-5">${panel}</section>`+(Object.entries(weeks).map(([w,a])=>`<h2 class="font-bold text-cyan-900 mt-5 mb-2">${DN[new Date(w+'T00:00').getDay()]} ${fd(w)}</h2><div class="grid gap-3 md:grid-cols-3">${a.map(lessonCard).join('')}</div>`).join('')||'<p>Žádné nadcházející lekce.</p>');
+  return`<section class="rounded-2xl bg-white border-2 border-cyan-300 p-4 mb-5">${panel}</section>${loadErr?`<p class="text-sm text-rose-600 mb-3">${loadErr}</p>`:''}`+(Object.entries(weeks).map(([w,a])=>`<h2 class="font-bold text-cyan-900 mt-5 mb-2">${DN[new Date(w+'T00:00').getDay()]} ${fd(w)}</h2><div class="grid gap-3 md:grid-cols-3">${a.map(lessonCard).join('')}</div>`).join('')||'<p>Žádné nadcházející lekce.</p>');
 }
 function adminView(){
   if(!adminOK)return`<section class="max-w-sm mx-auto rounded-2xl bg-white border-2 border-cyan-300 p-5"><h2 class="font-bold mb-2">Sekce instruktora je zamčená</h2><div class="flex gap-2"><input id="apin" type="password" inputmode="numeric" placeholder="PIN instruktora" class="rounded-lg border border-cyan-300 p-2 flex-1"><button onclick="adminLogin()" class="rounded-lg bg-cyan-700 text-white px-4 py-2 font-medium">Odemknout</button></div>${aerr?`<p class="text-sm text-rose-600 mt-2">${aerr}</p>`:''}</section>`;
   const log=[...A.log].reverse().map(e=>`<li class="py-2 border-b border-sky-100 text-sm"><span class="text-slate-500">${stamp(e.t)}</span> – <b>${e.child}</b> ${e.type==='cancel'?'se odhlásil/a z lekce':'si vzal/a náhradu na'} ${e.when} ${e.type==='cancel'?badge('Omluveno','bg-slate-200 text-slate-600'):badge('Náhrada','bg-amber-100 text-amber-800')}</li>`).join('')||'<li class="text-sm text-slate-500 py-2">Zatím žádné změny.</li>';
   const ros=A.lessons.map(l=>{const by=s=>Object.entries(l.att).filter(([,v])=>v===s).map(([id])=>ch(id).name);const h=by('home'),s=by('sub'),e=by('excused');
     return`<details class="border-b border-sky-100 py-2"><summary class="cursor-pointer font-medium">${lt(l)} – ${h.length+s.length} plavců ${locked(l)?B.lock:''}</summary><div class="text-sm mt-2 space-y-1"><p>${B.home} ${h.join(', ')||'–'}</p><p>${B.sub} ${s.join(', ')||'–'}</p><p>${B.ex} ${e.join(', ')||'–'}</p></div></details>`}).join('');
-  const tab=A.children.map(c=>`<tr class="border-b border-sky-100"><td class="py-1">${c.name}</td><td>${c.slots.map(s=>DN[SL[s].dow].slice(0,2)+' '+SL[s].t).join(', ')}</td><td>${c.used} / ${MAXSUB}</td><td>${Math.max(0,MAXSUB-c.used)}</td><td>${c.pin}</td></tr>`).join('');
+  const sl=s=>{const x=A.slots.find(y=>y.slot===s);return x?DN[x.dow].slice(0,2)+' '+x.t:'?'};const tab=A.children.map(c=>`<tr class="border-b border-sky-100"><td class="py-1">${c.name}</td><td>${c.slots.map(sl).join(', ')}</td><td>${c.used} / ${MAXSUB}</td><td>${c.credits}</td><td>${Math.max(0,MAXSUB-c.used)}</td><td>${c.pin}</td><td class="whitespace-nowrap"><button onclick="editChild('${c.id}')" class="text-cyan-700 underline">Upravit</button> <button onclick="delChild('${c.id}')" class="text-rose-600 underline ml-2">Odebrat</button></td></tr>`).join('');
   const em=[...A.emails].reverse().map(m=>`<article class="rounded-xl border ${m.kind==='final'?'border-teal-400 bg-teal-50':'border-sky-200 bg-white'} p-3 mb-2"><p class="text-xs text-slate-500">Komu: instruktor@axsis.cz · ${stamp(m.t)} · ${m.kind==='final'?'Finální souhrn 19:30':'Okamžitá notifikace'}</p><p class="font-bold text-sm">${m.subject}</p><pre class="whitespace-pre-wrap text-sm font-sans mt-1">${m.body}</pre></article>`).join('')||'<p class="text-sm text-slate-500">Zatím nebyl odeslán žádný e-mail.</p>';
   const box=(t,b)=>`<section class="rounded-2xl bg-white border border-cyan-200 p-4"><h2 class="font-bold text-cyan-900 mb-2">${t}</h2>${b}</section>`;
-  return`<div class="grid gap-4 lg:grid-cols-2"><div class="space-y-4">${box('Log změn',`<ul>${log}</ul>`)}${box('Zbývající náhrady',`<table class="w-full text-sm"><tr class="text-left text-slate-500"><th>Dítě</th><th>Lekce</th><th>Využito</th><th>Zbývá</th><th>PIN</th></tr>${tab}</table>`)}</div><div class="space-y-4">${box('Soupisky lekcí',ros)}${box('Odeslané e-maily instruktorovi',em)}</div></div>`;
+  const inp='mt-1 block w-full rounded-lg border border-cyan-300 p-2',bt='rounded-lg bg-cyan-700 text-white px-3 py-1.5 text-sm font-medium';
+  const childForm=ed?`<section class="rounded-2xl bg-white border-2 border-teal-400 p-4"><h2 class="font-bold mb-2">${ed.id?'Upravit dítě':'Přidat dítě'}</h2>
+    <label class="block text-sm mb-3">Příjmení<input id="en" value="${ed.name.replace(/"/g,'&quot;')}" class="${inp}"></label>
+    <p class="text-sm mb-1">Kdy chodí (den a čas začátku):</p><div class="flex flex-wrap gap-2 mb-3">${A.slots.map(s=>`<label class="text-sm border border-cyan-200 rounded-lg px-2 py-1"><input type="checkbox" class="esl" value="${s.slot}" ${ed.slots.includes(s.slot)?'checked':''}> ${DN[s.dow].slice(0,2)} ${s.t}</label>`).join('')}</div>
+    <div class="grid grid-cols-2 gap-2 mb-3"><label class="text-sm">Využité náhrady<input id="eu" type="number" min="0" value="${ed.used}" class="${inp}"></label><label class="text-sm">Nárok na náhrady<input id="ec" type="number" min="0" value="${ed.credits}" class="${inp}"></label></div>
+    ${ed.id?'<label class="text-sm block mb-3"><input type="checkbox" id="ep"> Vygenerovat nový PIN</label>':'<p class="text-xs text-slate-500 mb-3">PIN se vygeneruje automaticky.</p>'}
+    <div class="flex gap-2"><button onclick="saveChild()" class="rounded-lg bg-teal-600 text-white px-4 py-2 font-medium">Uložit</button><button onclick="ed=null;render()" class="rounded-lg border border-slate-300 px-4 py-2">Zrušit</button></div></section>`:'';
+  const slotForm=sed?`<section class="rounded-2xl bg-white border-2 border-teal-400 p-4"><h2 class="font-bold mb-2">${sed.slot?'Upravit lekci':'Přidat lekci'}</h2>
+    <div class="grid grid-cols-3 gap-2 mb-3"><label class="text-sm">Den<select id="sd" ${sed.slot?'disabled':''} class="${inp}">${[1,2,3,4,5,6,0].map(d=>`<option value="${d}" ${d===sed.dow?'selected':''}>${DN[d]}</option>`).join('')}</select></label><label class="text-sm">Začátek<input id="st" placeholder="14:30" value="${sed.t}" class="${inp}"></label><label class="text-sm">Kapacita<input id="sc" type="number" min="1" value="${sed.cap}" class="${inp}"></label></div>
+    <div class="flex gap-2"><button onclick="saveSlot()" class="rounded-lg bg-teal-600 text-white px-4 py-2 font-medium">Uložit</button><button onclick="sed=null;render()" class="rounded-lg border border-slate-300 px-4 py-2">Zrušit</button></div></section>`:'';
+  const kids=box('Děti a náhrady',`<button onclick="newChild()" class="mb-3 ${bt}">+ Přidat dítě</button><div class="overflow-x-auto"><table class="w-full text-sm"><tr class="text-left text-slate-500"><th>Dítě</th><th>Lekce</th><th>Využito</th><th>Nárok</th><th>Zbývá</th><th>PIN</th><th></th></tr>${tab}</table></div>`);
+  const sch=box('Rozvrh lekcí',`<ul>${A.slots.map(s=>`<li class="flex justify-between items-center py-2 border-b border-sky-100 text-sm"><span><b>${DN[s.dow]} ${s.t}</b> · kapacita ${s.cap}</span><span class="whitespace-nowrap"><button onclick="editSlot('${s.slot}')" class="text-cyan-700 underline">Upravit</button> <button onclick="delSlot('${s.slot}')" class="text-rose-600 underline ml-2">Smazat</button></span></li>`).join('')}</ul><button onclick="newSlot()" class="mt-3 ${bt}">+ Přidat lekci</button>`);
+  return`${childForm?`<div class="mb-4">${childForm}</div>`:''}${slotForm?`<div class="mb-4">${slotForm}</div>`:''}<div class="grid gap-4 lg:grid-cols-2"><div class="space-y-4">${kids}${box('Log změn',`<ul>${log}</ul>`)}</div><div class="space-y-4">${sch}${box('Soupisky lekcí',ros)}${box('Odeslané e-maily instruktorovi',em)}</div></div>`;
 }
+
+/* ===== INSTRUKTOR: správa dětí, náhrad a lekcí ===== */
+const adm=async(p,a)=>{try{const r=await api(p,{p_pin:adminPin,...a});await refresh();return r}catch(e){alert(e.message);return null}};
+function newChild(){ed={id:null,name:'',slots:[],used:0,credits:0};render();scrollTo(0,0)}
+function editChild(id){const c=A.children.find(x=>x.id===id);ed={id,name:c.name,slots:c.slots,used:c.used,credits:c.credits};render();scrollTo(0,0)}
+async function saveChild(){const np=ed.id&&document.getElementById('ep').checked;
+  const r=await adm('childSave',{p_id:ed.id,p_name:document.getElementById('en').value,p_slots:[...document.querySelectorAll('.esl:checked')].map(x=>x.value),p_used:+document.getElementById('eu').value||0,p_credits:+document.getElementById('ec').value||0,p_newpin:!!np});
+  if(r){alert((ed.id?(np?'Uloženo. Nový PIN: '+r.pin:'Uloženo.'):'Dítě přidáno. PIN: '+r.pin)+(r.warn?'\n'+r.warn:''));ed=null;render()}}
+async function delChild(id){const c=A.children.find(x=>x.id===id);if(confirm('Odebrat dítě '+c.name+' včetně jeho docházky a historie změn?'))await adm('childDelete',{p_id:id})}
+function newSlot(){sed={slot:null,dow:2,t:'',cap:6};render();scrollTo(0,0)}
+function editSlot(id){sed={...A.slots.find(x=>x.slot===id)};render();scrollTo(0,0)}
+async function saveSlot(){const r=await adm('slotSave',{p_slot:sed.slot,p_dow:+document.getElementById('sd').value,p_t:document.getElementById('st').value,p_cap:+document.getElementById('sc').value||0});
+  if(r){if(r.warn)alert(r.warn);sed=null;render()}}
+async function delSlot(id){const s=A.slots.find(x=>x.slot===id);if(confirm('Smazat lekci '+DN[s.dow]+' '+s.t+'? Zmizí její budoucí termíny a děti z ní budou odebrány.'))await adm('slotDelete',{p_slot:id})}
+
 function render(){
   const n=now(),tb=(v,t)=>`<button onclick="setView('${v}')" class="px-4 py-1.5 rounded-full text-sm font-medium ${view===v?'bg-white text-cyan-800':'text-white/90 hover:bg-white/15'}">${t}</button>`;
   document.getElementById('app').innerHTML=`
@@ -94,7 +121,7 @@ function render(){
     <nav class="flex gap-1 rounded-full bg-black/20 p-1">${tb('parent','Rodič')}${tb('admin','Instruktor')}</nav></div></header>
   <main class="max-w-5xl mx-auto p-4">${view==='parent'?parentView():adminView()}</main>`;
 }
-refresh();setInterval(()=>{const a=document.activeElement;if(!a||(a.tagName!=='INPUT'&&a.tagName!=='SELECT'))refresh()},15000);
+render();refresh();setInterval(()=>{const a=document.activeElement;if(!ed&&!sed&&(!a||(a.tagName!=='INPUT'&&a.tagName!=='SELECT')))refresh()},15000);
 </script>
 </body>
 </html>
